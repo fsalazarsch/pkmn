@@ -12,16 +12,19 @@ extern "C" {
 #define TILE_PX      16                          // 1 "casilla" del juego = 16x16 px
 #define WORLD_MAX_W  32                          // ancho máximo del mundo en casillas
 
-#define OBJ_SBB      24                          // BG1 (objetos): screenblocks 24..27
+#define TOP_SBB      20                          // BG2 (objetos delante del jugador): screenblocks 20..23
+#define OBJ_SBB      24                          // BG1 (objetos detrás del jugador):  screenblocks 24..27
 #define GROUND_SBB   28                          // BG0 (suelo):   screenblocks 28..31
 #define BG_ROWS      64                          // alto del BG en tiles de 8x8
-#define TILE_BUDGET  768                         // tiles 8bpp que caben antes del screenblock 24
+#define TILE_BUDGET  640                         // tiles 8bpp que caben antes del screenblock 20
 
 #define TURN_FRAMES  8                          // frames que hay que mantener el botón para empezar a caminar tras girar
 
 #define NOT_LOADED   0xFFFF
 #define NO_ROW       (-1000)                     // "esta fila del BG aún no se ha cargado"
 
+
+enum Layer { LAYER_GROUND, LAYER_MID, LAYER_TOP };
 
 enum Dir { DIR_DOWN = 0, DIR_UP = 1, DIR_LEFT = 2, DIR_RIGHT = 3 };
 
@@ -91,8 +94,8 @@ static int cell_behavior(int tx, int ty)
     if (!world_ids(tx, ty, gi, oi))
         return BEH_BLOCK;                            // fuera de todos los mapas
 
-    int g = tileBehavior[safe_id(gi)];
-    int o = tileBehavior[safe_id(oi)];
+    int g = tileBehavior[safe_id(gi)] & BEH_MASK;
+    int o = tileBehavior[safe_id(oi)] & BEH_MASK;
 
     if (g == BEH_BLOCK || o == BEH_BLOCK) return BEH_BLOCK;
     if (g == BEH_LEDGE || o == BEH_LEDGE) return BEH_LEDGE;
@@ -126,7 +129,9 @@ static void load_world_tiles()
 //---------------------------------------------------------------------------------
 static int slotRow[BG_ROWS];       // qué fila del mapa hay en cada fila del BG
 
-static void load_layer_row(int sbbBase, bool objectsLayer, int r)
+// LAYER_GROUND: el suelo. Los objetos se reparten en dos capas según la marca 'over'
+// de behavior.txt: LAYER_MID queda detrás del jugador y LAYER_TOP delante.
+static void load_layer_row(int sbbBase, int layer, int r)
 {
     int slot = r & (BG_ROWS - 1);
     int sub  = (r & 1) << 1;              // 0 = mitad de arriba, 2 = mitad de abajo
@@ -137,7 +142,15 @@ static void load_layer_row(int sbbBase, bool objectsLayer, int r)
         int g, o;
         if (r >= 0 && world_ids(x >> 1, r >> 1, g, o))
         {
-            int id = safe_id(objectsLayer ? o : g);
+            int id = 0;
+            if (layer == LAYER_GROUND)
+                id = safe_id(g);
+            else
+            {
+                bool over = (tileBehavior[safe_id(o)] & BEH_OVER) != 0;
+                if (over == (layer == LAYER_TOP))
+                    id = safe_id(o);
+            }
             t = remap[tilesetMeta[id][sub + (x & 1)]];
         }
         int sb  = sbbBase + (x >> 5) + ((slot >> 5) << 1);
@@ -148,8 +161,9 @@ static void load_layer_row(int sbbBase, bool objectsLayer, int r)
 
 static void load_row(int r)
 {
-    load_layer_row(GROUND_SBB, false, r);
-    load_layer_row(OBJ_SBB,    true,  r);
+    load_layer_row(GROUND_SBB, LAYER_GROUND, r);
+    load_layer_row(OBJ_SBB,    LAYER_MID,    r);
+    load_layer_row(TOP_SBB,    LAYER_TOP,    r);
     slotRow[r & (BG_ROWS - 1)] = r;
 }
 
@@ -171,17 +185,18 @@ static void init_video()
     // Paleta de fondo (una sola para toda la colección)
     memcpy16(pal_bg_mem, tilesetPal, TILESET_PAL_LEN / 2);
 
-    // Screenblocks de BG1 en blanco (los de BG0 se llenan por filas)
-    memset32(&se_mem[OBJ_SBB][0], 0, 4096);
+    // Screenblocks de los fondos de objetos en blanco (los de BG0 se llenan por filas)
+    memset32(&se_mem[TOP_SBB][0], 0, 4096);
 
     load_world_tiles();
 
     for (int i = 0; i < BG_ROWS; i++)
         slotRow[i] = NO_ROW;
 
-    // BG0 = suelo (atrás), BG1 = objetos (delante del suelo, detrás del jugador)
-    REG_BG0CNT = BG_CBB(0) | BG_SBB(GROUND_SBB) | BG_8BPP | BG_REG_64x64 | BG_PRIO(2);
-    REG_BG1CNT = BG_CBB(0) | BG_SBB(OBJ_SBB)    | BG_8BPP | BG_REG_64x64 | BG_PRIO(1);
+    // De atrás hacia adelante: BG0 suelo, BG1 objetos, jugador, BG2 objetos 'over' (techos)
+    REG_BG0CNT = BG_CBB(0) | BG_SBB(GROUND_SBB) | BG_8BPP | BG_REG_64x64 | BG_PRIO(3);
+    REG_BG1CNT = BG_CBB(0) | BG_SBB(OBJ_SBB)    | BG_8BPP | BG_REG_64x64 | BG_PRIO(2);
+    REG_BG2CNT = BG_CBB(0) | BG_SBB(TOP_SBB)    | BG_8BPP | BG_REG_64x64 | BG_PRIO(0);
 
     // Sprites (4bpp): tiles en charblock 4, paleta de OBJ banco 0
     memcpy32(&tile_mem[4][0], playerTiles, PLAYER_TILES_LEN / 4);
@@ -191,7 +206,7 @@ static void init_video()
     obj_set_attr(playerObj,
                  ATTR0_TALL | ATTR0_4BPP,          // 16x32
                  ATTR1_SIZE_32,
-                 ATTR2_PALBANK(0) | ATTR2_ID(0) | ATTR2_PRIO(0));
+                 ATTR2_PALBANK(0) | ATTR2_ID(0) | ATTR2_PRIO(1));
 }
 
 static void init_player()
@@ -319,7 +334,7 @@ int main()
     // Primera carga del fondo con la pantalla apagada
     update_rows(player.wy + 8 - SCREEN_HEIGHT / 2);
 
-    REG_DISPCNT = DCNT_MODE0 | DCNT_BG0 | DCNT_BG1 | DCNT_OBJ | DCNT_OBJ_1D;
+    REG_DISPCNT = DCNT_MODE0 | DCNT_BG0 | DCNT_BG1 | DCNT_BG2 | DCNT_OBJ | DCNT_OBJ_1D;
 
     while (1)
     {
@@ -335,9 +350,10 @@ int main()
         update_rows(camY);
         REG_BG0HOFS = camX & 511;  REG_BG0VOFS = camY & 511;
         REG_BG1HOFS = camX & 511;  REG_BG1VOFS = camY & 511;
+        REG_BG2HOFS = camX & 511;  REG_BG2VOFS = camY & 511;
 
         obj_set_pos(playerObj, player.wx - camX, player.wy - 16 - camY - hop_height());
-        playerObj->attr2 = ATTR2_BUILD(player_frame() * PLAYER_FRAME_TILES, 0, 0);
+        playerObj->attr2 = ATTR2_BUILD(player_frame() * PLAYER_FRAME_TILES, 0, 1);
     }
 
     return 0;

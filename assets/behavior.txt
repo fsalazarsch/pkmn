@@ -9,8 +9,12 @@ block rect:11,16,14,18      # Arbol
 block rect:5,11,7,13
 block 467 468 125 159 192
 
-block rect:23,23,27,27  #casa
+block rect:23,24,27,27  #casa
+block rect:19,29,25,32  #lab
+over rect:19,28,25,30       # ids 943 a 1015 (las 3 filas del techo)
 
+over rect:19,28,25,32       # ids 943 a 1015 (las 3 filas del techo)
+over 159
 
 ledge 137-139
 ledge 269-271

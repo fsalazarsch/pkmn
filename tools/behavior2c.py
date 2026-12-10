@@ -5,6 +5,8 @@ behavior.txt define qué hace cada pieza de tiles.png (por id de tiles_numerado.
     block  ...   no se puede pisar (árboles, agua, paredes)
     ledge  ...   saliente: solo se cruza saltando hacia abajo (2 casillas)
     walk   ...   caminable (sirve para corregir lo anterior)
+    over   ...   la pieza se dibuja POR ENCIMA del jugador (techos, copas de árboles); solo para piezas de Objects
+    under  ...   quita lo anterior (la pieza vuelve a quedar detrás del jugador)
 Después de la palabra van los ids: 40   100-120   rect:c0,f0,c1,f1   water
     rect:c0,f0,c1,f1  = rectángulo de piezas (columna, fila) de la hoja, ambas esquinas incluidas
     water             = todas las piezas que son mayormente azules (agua)
@@ -19,6 +21,8 @@ from PIL import Image, ImageDraw
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 CELL = 16
 CODE = {"walk": 0, "block": 1, "ledge": 2}
+OVER = 4              # bit extra: la pieza va delante del jugador
+CMDS = list(CODE) + ["over", "under"]
 
 
 def die(m): print("ERROR: " + m, file=sys.stderr); sys.exit(1)
@@ -47,7 +51,7 @@ for n, line in enumerate(open(txt_path, encoding="utf-8"), 1):
     line = line.split("#")[0].strip()
     if not line: continue
     cmd, *args = line.split()
-    if cmd not in CODE: die("línea %d: '%s' no es block, ledge ni walk." % (n, cmd))
+    if cmd not in CMDS: die("línea %d: '%s' no es block, ledge, walk, over ni under." % (n, cmd))
     for tok in args:
         if tok == "water": ids = water_ids()
         elif tok.startswith("rect:"):
@@ -58,7 +62,9 @@ for n, line in enumerate(open(txt_path, encoding="utf-8"), 1):
         else: die("línea %d: no entiendo '%s'." % (n, tok))
         for i in ids:
             if i >= N: die("línea %d: el id %d no existe (máximo %d)." % (n, i, N - 1))
-            beh[i] = CODE[cmd]
+            if cmd == "over":    beh[i] |= OVER
+            elif cmd == "under": beh[i] &= ~OVER
+            else:                beh[i] = (beh[i] & OVER) | CODE[cmd]      # conserva el bit 'over'
 
 with open(os.path.join(ROOT, "source", "tile_behavior.c"), "w") as f:
     f.write("// Generado por tools/behavior2c.py desde assets/behavior.txt - no editar a mano\n")
@@ -67,7 +73,7 @@ with open(os.path.join(ROOT, "source", "tile_behavior.c"), "w") as f:
     f.write("};\n")
 with open(os.path.join(ROOT, "include", "tile_behavior.h"), "w") as f:
     f.write("// Generado por tools/behavior2c.py - no editar a mano\n#ifndef TILE_BEHAVIOR_H\n#define TILE_BEHAVIOR_H\n\n")
-    f.write('#include "tileset_data.h"\n\n#define BEH_WALK  0\n#define BEH_BLOCK 1\n#define BEH_LEDGE 2\n\n')
+    f.write('#include "tileset_data.h"\n\n#define BEH_WALK  0\n#define BEH_BLOCK 1\n#define BEH_LEDGE 2\n#define BEH_MASK  3   // los 2 bits bajos son block/ledge\n#define BEH_OVER  4   // la pieza se dibuja delante del jugador\n\n')
     f.write("extern const unsigned char tileBehavior[TILESET_META_COUNT];\n\n#endif\n")
 
 ref = Image.new("RGBA", (W * 2, H * 2), (40, 40, 40, 255))
@@ -75,9 +81,10 @@ ref.alpha_composite(Image.fromarray(a, "RGBA").resize((W * 2, H * 2), Image.NEAR
 ov = Image.new("RGBA", ref.size, (0, 0, 0, 0)); d = ImageDraw.Draw(ov)
 for i in range(N):
     r, c = divmod(i, COLS); x, y = c * 32, r * 32
-    if beh[i] == 1: d.rectangle([x, y, x + 31, y + 31], fill=(255, 0, 0, 110))
-    elif beh[i] == 2: d.rectangle([x, y, x + 31, y + 31], fill=(0, 120, 255, 140))
+    if beh[i] & OVER: d.rectangle([x, y, x + 31, y + 31], outline=(0, 255, 0, 255), width=3)
+    if beh[i] & 3 == 1: d.rectangle([x, y, x + 31, y + 31], fill=(255, 0, 0, 110))
+    elif beh[i] & 3 == 2: d.rectangle([x, y, x + 31, y + 31], fill=(0, 120, 255, 140))
     if beh[i]: d.text((x + 2, y + 2), str(i), fill=(255, 255, 255, 255))
 ref.alpha_composite(ov); ref.save(os.path.join(ROOT, "behavior_preview.png"))
-print("block: %d piezas   ledge: %d piezas   walk: %d" % ((beh == 1).sum(), (beh == 2).sum(), (beh == 0).sum()))
-print("-> source/tile_behavior.c, include/tile_behavior.h, behavior_preview.png (rojo = bloquea, azul = saliente)")
+print("block: %d piezas   ledge: %d piezas   over (delante del jugador): %d" % (((beh & 3) == 1).sum(), ((beh & 3) == 2).sum(), ((beh & OVER) > 0).sum()))
+print("-> source/tile_behavior.c, include/tile_behavior.h, behavior_preview.png (rojo = bloquea, azul = saliente, borde verde = delante del jugador)")
